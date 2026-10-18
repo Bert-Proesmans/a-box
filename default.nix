@@ -16,7 +16,7 @@ let
 
   main = import (sources.nixpkgs + "/nixos/lib/eval-config.nix") {
     system = null;
-    specialArgs = { inherit sources layout; };
+    specialArgs = { inherit sources layout guest; };
     modules = [
       ./modules/main.nix
       ./configuration.nix
@@ -70,4 +70,7 @@ in
       diskoFormat
       ;
   };
+
+  # NixOS VM tests of the guest units, one per attribute (`nix-build -A tests.guests.<name>`).
+  tests.guests = import ./tests/guests { inherit pkgs guest; };
 }

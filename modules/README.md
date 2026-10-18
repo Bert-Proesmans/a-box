@@ -7,3 +7,4 @@
 | `ephemeral-root.nix` | Root as a zram ext4 device built in the initrd on every boot, spilling to the raw zram partition; `/nix` and `/persistent` mounted in the initrd before switch-root; weekly btrfs scrub |
 | `preservation.nix` | Keeps only the machine id and ssh host keys across reboots, as symlinks into `/persistent` |
 | `strict.nix` | Build fails on any shellcheck finding in generated systemd (and initrd) unit scripts and in the disko scripts; an upstream unit that fails is opted out individually, never globally |
+| `guests.nix` | Firecracker microVM guests numbered 1..max: one option set for the bound (`a-box.guests`), static users (`a-box-vm-n`, `a-box-log-n`) and runtime directories, the `a-box-guest@n` unit template with its resource slice and sandbox, and the `a-box-log@n` console logger that records each guest's serial console to size-rotated files in `/persistent`; control is plain `systemctl` |

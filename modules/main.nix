@@ -3,6 +3,7 @@
     ./disk.nix
     ./ephemeral-root.nix
     ./strict.nix
+    ./guests.nix
     ./preservation.nix
   ];
 
