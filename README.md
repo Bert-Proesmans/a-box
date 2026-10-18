@@ -11,7 +11,7 @@
 | `guest/` | Firecracker guest image defined in Nix (custom kernel, read-only erofs rootfs with a restricted store, stub echo init); see [guest/README.md](guest/README.md) |
 | `updater/` | Standalone minimal updater (kernel, initrd, UKI), its installer and boot media (ISOs, netboot); see [updater/README.md](updater/README.md) |
 | `publish/` | `a-box-stage` and `a-box-upload` tools; see [publish/README.md](publish/README.md) |
-| `tests/` | NixOS VM tests of the updater and of the guest units, and their cache key pair; see [tests/README.md](tests/README.md) |
+| `tests/` | NixOS VM tests of the updater and of the guest units, and their key pairs; see [tests/README.md](tests/README.md) |
 | `keys/cache.pub` | Nix binary cache public signing key `storage.proesmans.eu-1` |
 | `keys/guest-proxy-ca.pem` | Certificate of the guests' proxy CA, baked into every guest image as its only trust root; the private key never enters the repo or the store and is provisioned on the host at `/persistent/a-box/secrets/proxy-ca.pem` |
 | `.github/workflows/publish.yml` | GitHub Actions workflow: a build job stages the main system with `a-box-stage` and hands it as an artifact to an upload job, whose Upload step alone holds the bucket credentials and runs `a-box-upload` to the B2 cache and the pointer `nix-cache/a-box/main` |
