@@ -1,7 +1,23 @@
 { pkgs, guest }:
 let
-  # The image whose CA the proxy's key (tests/proxy-ca.sec) belongs to.
-  testGuest = guest.override { proxyCa = ../proxy-ca.crt; };
+  # The image whose CA the proxy's key (tests/proxy-ca.sec) belongs to, with an init that also
+  # fetches through the proxy (init.sh, shared with units.nix); wget is not in the default applets.
+  testGuest =
+    (guest.override {
+      proxyCa = ../proxy-ca.crt;
+      applets = guest.applets ++ [ "wget" ];
+    }).overrideScope
+      (
+        final: prev: {
+          init = final.mkScript {
+            src = ./init.sh;
+            replacements = {
+              tools = "${final.tools}";
+              stub = "${prev.init}";
+            };
+          };
+        }
+      );
 
   # CAs and leaves of the fake internet: `a-box-test-ca` is trusted by the node (and so by the
   # proxy), `a-box-rogue-ca` is not. secure.test's certificate names every https host of the test;
@@ -51,7 +67,7 @@ pkgs.testers.runNixOSTest {
   };
 
   nodes.machine =
-    { pkgs, ... }:
+    { config, pkgs, ... }:
     {
       imports = [
         ../../modules/guests.nix
@@ -62,6 +78,9 @@ pkgs.testers.runNixOSTest {
 
       virtualisation.memorySize = 1536;
 
+      # The guest scenario runs Firecracker, which needs /dev/kvm: nested one level further.
+      boot.kernelModules = [ "kvm-intel" ];
+
       services.resolved.enable = true;
 
       # The module expects /persistent; the test has a plain directory.
@@ -71,7 +90,9 @@ pkgs.testers.runNixOSTest {
 
       environment.systemPackages = [
         client
+        pkgs.curl
         pkgs.iproute2
+        pkgs.openssl
       ];
 
       a-box.guests = {
@@ -86,13 +107,20 @@ pkgs.testers.runNixOSTest {
           "*.wild.test" = { };
           "port.test:8443" = { };
           "ok.test:8080" = { };
+
+          # Allowed by name, but resolving to addresses the proxy must not reach.
+          "loop.test" = { };
+          "lan.test" = { };
+          "meta.test" = { };
+          "priv.test" = { };
         };
 
         policy."2".domains."ok.test".inject."X-Api-Key" = "key-2";
       };
 
       # The fake internet is a network namespace behind a veth in TEST-NET-3, which the proxy may
-      # reach: its address is remote, not one of the host's.
+      # reach: its address is remote, not one of the host's. priv.test lives in the namespace too,
+      # at an RFC 1918 address routed through the veth: remote, but in a denied range.
       systemd.services.test-internet = {
         wantedBy = [ "multi-user.target" ];
         path = [ pkgs.iproute2 ];
@@ -107,10 +135,12 @@ pkgs.testers.runNixOSTest {
 
           ip addr add 203.0.113.1/24 dev veth-host
           ip link set veth-host up
+          ip route add 10.99.0.10/32 via 203.0.113.10
 
           ip -n internet addr add 203.0.113.10/24 dev veth-net
           ip -n internet link set veth-net up
           ip -n internet link set lo up
+          ip -n internet addr add 10.99.0.10/32 dev lo
           ip -n internet route add default via 203.0.113.1
         '';
       };
@@ -125,6 +155,13 @@ pkgs.testers.runNixOSTest {
         };
       };
 
+      # Answers on the host's own addresses (loopback, LAN, link-local), which the proxy must not
+      # reach: the positive control that these servers are up when it fails.
+      systemd.services.test-local = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.ExecStart = "${upstream}/bin/test-upstream --log /tmp/local.log --http 80";
+      };
+
       networking.hosts = {
         "203.0.113.10" = [
           "ok.test"
@@ -136,6 +173,21 @@ pkgs.testers.runNixOSTest {
           "sub.wild.test"
           "wild.test"
         ];
+        "10.99.0.10" = [ "priv.test" ];
+        "127.0.0.1" = [ "loop.test" ];
+        "169.254.169.254" = [ "meta.test" ];
+        "${config.networking.primaryIPAddress}" = [ "lan.test" ];
+      };
+
+      systemd.services.test-link-local = {
+        wantedBy = [ "multi-user.target" ];
+        before = [ "test-local.service" ];
+        path = [ pkgs.iproute2 ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = "ip addr add 169.254.169.254/32 dev lo";
       };
 
       # a-box-proxy@ stops when nothing needs it, so a started one needs a holder.
@@ -157,6 +209,7 @@ pkgs.testers.runNixOSTest {
     start_all()
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_unit("test-upstream.service")
+    machine.wait_for_unit("test-local.service")
   ''
   + builtins.readFile ./proxy.py;
 }

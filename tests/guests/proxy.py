@@ -164,3 +164,121 @@ with subtest("event streams are passed on as they come"):
     t.assertGreaterEqual(times[-1], 1.8, r["chunks"])
     t.assertIn("data: 0", r["body"])
     t.assertIn("data: 2", r["body"])
+
+with subtest("SSRF: allowed names that resolve to this host or to private ranges fail at once"):
+    # Control: every one of them answers when asked from outside the proxy.
+    for name in ["loop.test", "lan.test", "meta.test", "priv.test"]:
+        t.assertIn(f"host={name} ", machine.succeed(f"curl -sf --max-time 10 http://{name}/"))
+    machine.succeed(": > /tmp/upstream.log; : > /tmp/local.log")
+
+    for name in ["loop.test", "lan.test", "meta.test", "priv.test"]:
+        r = fetch(f"http://{name}/", timeout=10)
+        t.assertEqual(r["status"], 502, (name, r))
+        r = fetch(f"https://{name}/", timeout=10)
+        t.assertEqual((r["connect"], r["status"]), (200, 502), (name, r))
+
+    t.assertEqual(upstream_log(), "")
+    t.assertEqual(machine.succeed("cat /tmp/local.log"), "")
+
+with subtest("instances are separate: sockets, policy, secrets"):
+    t.assertEqual(fetch("https://secure.test/", n=2)["connect"], 403)
+
+    for user in ["a-box-vm-1", "a-box-proxy-1", "a-box-entry-1", "a-box-log-1", "nobody"]:
+        status, out = client("http://ok.test/", n=2, user=user)
+        t.assertNotEqual(status, 0, f"{user} reached instance 2: {out}")
+        t.assertIn("Permission denied", out)
+    status, out = client("http://ok.test/", n=1, user="a-box-vm-2")
+    t.assertNotEqual(status, 0, out)
+    t.assertIn("Permission denied", out)
+
+    # The loopback ports are for the entry unit of the instance only, whoever else asks.
+    for n in [1, 2]:
+        other = 3 - n
+        for user in [f"a-box-vm-{n}", f"a-box-proxy-{n}", f"a-box-entry-{other}", "nobody", "root"]:
+            machine.fail(f"runuser -u {user} -- curl -sf --max-time 5 -x http://127.0.0.1:{port(n)} http://ok.test/")
+        machine.succeed(f"runuser -u a-box-entry-{n} -- curl -sf --max-time 10 -x http://127.0.0.1:{port(n)} http://ok.test/")
+
+with subtest("secrets stay out of the journal; the credential files stay private"):
+    for value in SECRETS.values():
+        machine.fail(f"journalctl --no-pager -a | grep -F {shlex.quote(value)}")
+    # No query string in any access log line.
+    machine.fail("journalctl --no-pager -u a-box-proxy@1.service | grep -F 'q=1'")
+    t.assertEqual(
+        machine.succeed("stat -c '%U %a' /persistent/a-box/secrets/guest-1/key-1 /persistent/a-box/secrets/proxy-ca.pem").split("\n")[:2],
+        ["root 600", "root 600"],
+    )
+    machine.fail("runuser -u a-box-proxy-1 -- cat /persistent/a-box/secrets/guest-1/key-1")
+
+with subtest("start refuses a CA key that is not the image's, and a bad credential"):
+    good_key = machine.succeed("cat /persistent/a-box/secrets/proxy-ca.pem")
+    machine.succeed("openssl genpkey -algorithm RSA -out /persistent/a-box/secrets/proxy-ca.pem")
+    machine.fail("systemctl restart a-box-proxy@2.service")
+    t.assertIn("is not the key of the CA certificate", journal(2))
+    machine.succeed(f"printf %s {shlex.quote(good_key)} > /persistent/a-box/secrets/proxy-ca.pem")
+
+    machine.succeed("printf 'a\\nb' > /persistent/a-box/secrets/guest-2/key-2")
+    machine.fail("systemctl restart a-box-proxy@2.service")
+    t.assertIn("credential key-2", journal(2))
+    machine.succeed("rm /persistent/a-box/secrets/guest-2/key-2")
+    machine.fail("systemctl restart a-box-proxy@2.service")
+
+    machine.succeed(f"printf %s {shlex.quote(SECRETS['guests/2/key-2'])} > /persistent/a-box/secrets/guest-2/key-2")
+    machine.succeed("systemctl reset-failed; systemctl start a-box-test-proxies.target")
+    machine.wait_for_unit("a-box-proxy@2.service")
+    t.assertIn(f"key=[{SECRETS['guests/2/key-2']}]", fetch("http://ok.test/", n=2)["body"])
+
+with subtest("stopping the proxy takes the entry socket and its forwarder with it"):
+    machine.succeed("systemctl stop a-box-test-proxies.target a-box-proxy@1.service")
+    for unit in ["a-box-proxy@1.service", "a-box-proxy-entry@1.socket", "a-box-proxy-entry@1.service"]:
+        machine.fail(f"systemctl is-active --quiet {unit}")
+    machine.fail(f"test -e {sock(1)}")
+    machine.fail(f"ss -ltnH src 127.0.0.1:{port(1)} | grep -q .")
+    machine.succeed("systemctl start a-box-test-proxies.target")
+    machine.wait_for_unit("a-box-proxy@1.service")
+
+with subtest("a guest does not boot without a working proxy; with one it reaches it over vsock"):
+    LOG1 = "/persistent/a-box/logs/guest-1/current"
+    machine.succeed("test -w /dev/kvm")
+    machine.succeed("systemctl stop a-box-test-proxies.target a-box-proxy@1.service a-box-proxy@2.service")
+
+    # A CA key that does not fit the image: the proxy fails, the guest never starts.
+    good_key = machine.succeed("cat /persistent/a-box/secrets/proxy-ca.pem")
+    machine.succeed("openssl genpkey -algorithm RSA -out /persistent/a-box/secrets/proxy-ca.pem")
+    machine.fail("systemctl start a-box-guest@1.service")
+    machine.fail("pgrep firecracker")
+    machine.succeed(f"printf %s {shlex.quote(good_key)} > /persistent/a-box/secrets/proxy-ca.pem")
+    machine.succeed("systemctl reset-failed")
+
+    machine.succeed("systemctl start a-box-guest@1.service")
+    machine.succeed("systemctl is-active --quiet a-box-proxy@1.service a-box-proxy-entry@1.socket a-box-log@1.service")
+    machine.wait_until_succeeds("pgrep firecracker")
+    t.assertEqual(machine.succeed("ps -o user= -C firecracker").strip(), "a-box-vm-1")
+
+    # The guest's wget goes loopback -> socat -> vsock -> Firecracker -> entry socket -> mitmproxy.
+    machine.succeed(": > /tmp/upstream.log")
+    machine.wait_until_succeeds(f"grep -q 'guest requests done' {LOG1}")
+    console = machine.succeed(f"cat {LOG1}")
+    t.assertIn(f"host=ok.test uri=/via-guest auth=[] key=[{SECRETS['guests/1/key-1']}]", console)
+    t.assertIn("host=ok.test port=80 path=/via-guest status=200 decision=allowed credential_injected=true", journal())
+
+    machine.succeed("systemctl stop a-box-guest@1.service")
+    # The socket is stopped as unneeded once the proxy has gone: a step later.
+    for unit in ["a-box-guest@1.service", "a-box-proxy@1.service", "a-box-proxy-entry@1.socket", "a-box-log@1.service"]:
+        machine.wait_until_fails(f"systemctl is-active --quiet {unit}")
+    machine.wait_until_fails(f"test -e {sock(1)}")
+    machine.succeed("systemctl start a-box-test-proxies.target")
+    machine.wait_for_unit("a-box-proxy@1.service")
+
+with subtest("instances beyond a-box.guests.max do not start"):
+    for unit in ["a-box-proxy@3.service", "a-box-proxy-entry@3.socket", "a-box-guest@3.service"]:
+        machine.fail(f"systemctl start {unit}")
+        machine.fail(f"systemctl is-active --quiet {unit}")
+    machine.fail("test -e /run/a-box/guest-3")
+
+with subtest("IPAddressDeny alone keeps the proxy off private ranges (nftables removed)"):
+    # The backstop: without the table the connect is dropped silently instead of refused.
+    machine.succeed("nft delete table inet a-box-proxy")
+    machine.succeed(": > /tmp/upstream.log")
+    status, out = client("http://priv.test/", timeout=15)
+    t.assertTrue(status != 0 or '"status": 200' not in out, out)
+    t.assertEqual(upstream_log(), "")
