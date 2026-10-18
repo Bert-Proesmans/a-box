@@ -73,6 +73,48 @@ let
     }) instances
   );
 
+  credentialName = lib.types.strMatching "[A-Za-z0-9_][A-Za-z0-9._-]*";
+
+  credentialFile = "proxy-ca.pem";
+
+  domainPolicy = lib.types.submodule {
+    options.inject = lib.mkOption {
+      type = lib.types.attrsOf credentialName;
+      default = { };
+      example = {
+        x-api-key = "anthropic-key";
+      };
+      description = ''
+        Request headers the proxy sets for this entry, header name -> name of the root-owned file
+        under /persistent/a-box/secrets/guest-<n>/ whose content is the header value. A copy of the
+        header sent by the guest is replaced. Applies to requests to the entry's hosts only.
+      '';
+    };
+  };
+
+  instancePolicy = lib.types.submodule {
+    options.domains = lib.mkOption {
+      type = lib.types.attrsOf domainPolicy;
+      default = { };
+      example = {
+        "api.anthropic.com".inject.x-api-key = "anthropic-key";
+        "*.example.com:8443" = { };
+      };
+      description = ''
+        What the guest may reach through its proxy; everything else is refused and logged. Names are
+        lowercase host names, optionally prefixed `*.` (subdomains only) or `.` (the name and its
+        subdomains), optionally followed by `:port`; without a port the entry covers 80 and 443.
+        When entries overlap the most specific one applies, including its `inject`. IP addresses are
+        never allowed: the proxy refuses to start on an entry whose last label is numeric or starts
+        with `0x`, or whose host or port is invalid.
+
+        The scheme is whatever the client sends: plain http as absolute-URI requests, https as
+        CONNECT, which the proxy terminates with a certificate of its CA and re-encrypts towards
+        the server (verified against the host trust store).
+      '';
+    };
+  };
+
   mergeAll = f: lib.mergeAttrsList (map f instances);
 
   tmpfiles = mergeAll (
@@ -98,6 +140,12 @@ let
         mode = "0700";
         user = "a-box-log-${i}";
         group = "a-box-log-${i}";
+      };
+
+      "/persistent/a-box/secrets/guest-${i}".d = {
+        mode = "0700";
+        user = "root";
+        group = "root";
       };
     }
   );
@@ -139,9 +187,42 @@ in
         disk use to about logKeepFiles * logRotateBytes per guest.
       '';
     };
+
+    policy = lib.mkOption {
+      type = lib.types.attrsOf instancePolicy;
+      default = { };
+      example = {
+        "1".domains."api.anthropic.com".inject.x-api-key = "anthropic-key";
+      };
+      description = ''
+        Proxy policy per instance, keyed by instance number as a string. An instance without an
+        entry may reach nothing.
+      '';
+    };
   };
 
   config = {
+    assertions = [
+      {
+        assertion = lib.all (k: lib.elem k (map toString instances)) (lib.attrNames cfg.policy);
+        message = "a-box.guests.policy: keys must be instance numbers 1..${toString cfg.max}.";
+      }
+    ]
+    ++ lib.concatMap (
+      n:
+      let
+        domains = cfg.policy.${n}.domains;
+      in
+      map (h: {
+        assertion = lib.match "[A-Za-z0-9-]+" h != null;
+        message = "a-box.guests.policy.${n}: injected header `${h}` must match [A-Za-z0-9-]+.";
+      }) (lib.concatMap (d: lib.attrNames d.inject) (lib.attrValues domains))
+      ++ map (c: {
+        assertion = c != credentialFile;
+        message = "a-box.guests.policy.${n}: `${credentialFile}` is the proxy CA key, not a credential name.";
+      }) (lib.concatMap (d: lib.attrValues d.inject) (lib.attrValues domains))
+    ) (lib.attrNames cfg.policy);
+
     users.users = mergeAll (
       n:
       let
@@ -175,6 +256,12 @@ in
       # Traversable by the loggers; their own directories are 0700.
       "/persistent/a-box".d.mode = "0711";
       "/persistent/a-box/logs".d.mode = "0711";
+
+      "/persistent/a-box/secrets".d = {
+        mode = "0700";
+        user = "root";
+        group = "root";
+      };
     };
 
     # Guest RAM is anonymous memory of the Firecracker process: the slice caps all instances
@@ -258,7 +345,7 @@ in
         LockPersonality = true;
         RemoveIPC = true;
 
-        # Logs are out of reach, whatever their permissions.
+        # Secrets and logs are out of reach, whatever their permissions.
         InaccessiblePaths = [ "/persistent" ];
         ReadWritePaths = [ "/run/a-box/guest-%i" ];
       };
@@ -329,6 +416,7 @@ in
         SystemCallFilter = [ "@system-service" ];
         UMask = "0077";
         ReadWritePaths = [ "/persistent/a-box/logs/guest-%i" ];
+        InaccessiblePaths = [ "/persistent/a-box/secrets" ];
       };
     };
   };
