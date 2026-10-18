@@ -37,7 +37,7 @@ with subtest("files belong to the logger; the guest's users cannot touch them"):
         machine.succeed(f"stat -c '%U %a' {LOGDIR} {LOGDIR}/current").split("\n")[:2],
         ["a-box-log-2 700", "a-box-log-2 644"],
     )
-    for user in ["a-box-vm-2", "a-box-log-1", "nobody"]:
+    for user in ["a-box-vm-2", "a-box-proxy-2", "a-box-log-1", "nobody"]:
         machine.fail(f"runuser -u {user} -- sh -c 'echo x >> {LOGDIR}/current'")
         machine.fail(f"runuser -u {user} -- cat {LOGDIR}/current")
         machine.fail(f"runuser -u {user} -- rm -f {LOGDIR}/current")

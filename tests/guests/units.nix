@@ -1,4 +1,19 @@
 { pkgs, guest }:
+let
+  # The stub image with an init that also fetches through the proxy (see init.sh); wget is not
+  # in the image's default applets.
+  testGuest = (guest.override { applets = guest.applets ++ [ "wget" ]; }).overrideScope (
+    final: prev: {
+      init = final.mkScript {
+        src = ./init.sh;
+        replacements = {
+          tools = "${final.tools}";
+          stub = "${prev.init}";
+        };
+      };
+    }
+  );
+in
 pkgs.testers.runNixOSTest {
   name = "a-box-guests-units";
 
@@ -13,9 +28,15 @@ pkgs.testers.runNixOSTest {
   nodes.machine =
     { pkgs, ... }:
     {
-      imports = [ ../../modules/guests.nix ];
+      imports = [
+        ../../modules/guests.nix
+        # Unfinished: still the stand-in proxy. proxy.nix runs a guest against the real
+        # modules/guest-proxy; swapping it in here needs guest.py's and init.sh's expectations
+        # (the stub's "proxy-stub saw" line) adapted.
+        ./proxy-stub.nix
+      ];
 
-      _module.args.guest = guest;
+      _module.args.guest = testGuest;
 
       virtualisation.memorySize = 1536;
 

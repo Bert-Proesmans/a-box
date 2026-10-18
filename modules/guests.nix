@@ -1,18 +1,27 @@
 # Firecracker microVM guests: instance n = 1..max runs the image from `guest/` (default.nix).
 # Control is plain systemctl on template units:
 #
-#   a-box-guest@n   Firecracker; BindsTo and ordered after the unit below
+#   a-box-guest@n   Firecracker; BindsTo and ordered after the two units below
+#   a-box-proxy@n   mitmproxy of the guest, with its entry socket and forwarder (modules/guest-proxy)
 #   a-box-log@n     console logger: svlogd, timestamped, size-rotated, in /persistent
 #
-#   guest ── ttyS0 ──> Firecracker stdout ──fifo /run/a-box/console-n──> logger ──> /persistent/a-box/logs/guest-n/
+#   guest ──vsock CID n+2──> Firecracker ──unix /run/a-box/guest-n/vsock_3128──> proxy ──> internet
+#     └── ttyS0 ──> Firecracker stdout ──fifo /run/a-box/console-n──> logger ──> /persistent/a-box/logs/guest-n/
+#
+# A guest's identity on the host is the proxy process its connection arrives at: one per instance,
+# reached only through that instance's directory. The guest cannot choose it, and no other
+# instance's users can enter the directory or open the proxy's loopback port.
 #
 # Users, all static (the logs in /persistent are owned by them, so uids must not drift), per n:
 #
 #   a-box-vm-n     Firecracker; group a-box-guest-n
+#   a-box-proxy-n  mitmproxy; group a-box-proxy-n
+#   a-box-entry-n  forwarder from the vsock socket to the proxy; group a-box-entry-n
 #   a-box-log-n    svlogd; group a-box-log-n
 #
-# /run/a-box/guest-n is root:a-box-guest-n 0770: Firecracker creates its sockets in it, and nothing
-# else enters it.
+# /run/a-box/guest-n is root:a-box-guest-n 1770: Firecracker creates its sockets in it, systemd
+# the proxy's entry socket (owned by Firecracker's user); the sticky bit stops Firecracker from
+# replacing the latter, and nothing else enters it.
 {
   config,
   lib,
@@ -35,7 +44,9 @@ let
   # Static ids per role: logs in /persistent keep their owner across boots, the root fs does not.
   uidBase = {
     vm = 20100;
+    proxy = 20200;
     log = 20300;
+    entry = 20400;
   };
 
   # One config file per instance, picked by `%i`; a missing file is an instance out of range.
@@ -124,7 +135,7 @@ let
     in
     {
       "/run/a-box/guest-${i}".d = {
-        mode = "0770";
+        mode = "1770";
         user = "root";
         group = "a-box-guest-${i}";
       };
@@ -234,6 +245,16 @@ in
           uid = uidBase.vm + n;
           group = "a-box-guest-${i}";
         };
+        "a-box-proxy-${i}" = {
+          isSystemUser = true;
+          uid = uidBase.proxy + n;
+          group = "a-box-proxy-${i}";
+        };
+        "a-box-entry-${i}" = {
+          isSystemUser = true;
+          uid = uidBase.entry + n;
+          group = "a-box-entry-${i}";
+        };
         "a-box-log-${i}" = {
           isSystemUser = true;
           uid = uidBase.log + n;
@@ -244,6 +265,8 @@ in
 
     users.groups = mergeAll (n: {
       "a-box-guest-${toString n}".gid = uidBase.vm + n;
+      "a-box-proxy-${toString n}".gid = uidBase.proxy + n;
+      "a-box-entry-${toString n}".gid = uidBase.entry + n;
       "a-box-log-${toString n}".gid = uidBase.log + n;
     });
 
@@ -273,9 +296,15 @@ in
     systemd.services."a-box-guest@" = {
       description = "Firecracker guest %i";
 
-      # BindsTo: the guest stops when its logger goes away.
-      bindsTo = [ "a-box-log@%i.service" ];
-      after = [ "a-box-log@%i.service" ];
+      # BindsTo: the guest stops when its proxy or logger goes away.
+      bindsTo = [
+        "a-box-proxy@%i.service"
+        "a-box-log@%i.service"
+      ];
+      after = [
+        "a-box-proxy@%i.service"
+        "a-box-log@%i.service"
+      ];
 
       # Instances are 1..max: only those have a config file.
       unitConfig.AssertPathExists = "${firecrackerConfigs}/%i.json";
@@ -349,6 +378,14 @@ in
         InaccessiblePaths = [ "/persistent" ];
         ReadWritePaths = [ "/run/a-box/guest-%i" ];
       };
+    };
+
+    # Proxy lifecycle follows the guest's, also when Firecracker exits on its own; the units are in
+    # modules/guest-proxy (the entry socket follows the proxy). Started alone, it stops again at once.
+    systemd.services."a-box-proxy@" = {
+      partOf = [ "a-box-guest@%i.service" ];
+      before = [ "a-box-guest@%i.service" ];
+      unitConfig.StopWhenUnneeded = true;
     };
 
     systemd.services."a-box-log@" = {
