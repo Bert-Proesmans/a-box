@@ -95,7 +95,6 @@ in
               "ext4"
             ];
             systemd = {
-              enable = true;
               # DEBUG; Remove after succesful boot
               emergencyAccess = true;
               services.init-zram-root = {
@@ -420,12 +419,17 @@ in
             })
             pkgs.yazi
             pkgs.bat
-            (pkgs.callPackage ./obsidian-mcp.nix { inherit sources; })
+            # (pkgs.callPackage ./obsidian-mcp.nix { inherit sources; })
             pkgs.nil # Nix LSP
             pkgs.clang-tools # clangd (LSP)
-            pkgs.rust-analyzer # Rust LSP
             (pkgs.python3.withPackages (p: [ p.virtualenv ]))
             pkgs.nixfmt-rs # nixfmt
+            # rust development tools
+            pkgs.rustc
+            pkgs.cargo
+            pkgs.rustfmt
+            pkgs.clippy
+            pkgs.rust-analyzer # Rust LSP
           ];
 
           services.btrfs.autoScrub = {
@@ -517,6 +521,7 @@ in
               vscode = pkgs.code-server;
               vscodeExtensions = [
                 pkgs.vscode-extensions.jnoortheen.nix-ide
+                pkgs.vscode-extensions.rust-lang.rust-analyzer
               ];
             };
 
@@ -538,6 +543,7 @@ in
               vscode = pkgs.openvscode-server;
               vscodeExtensions = [
                 pkgs.vscode-extensions.jnoortheen.nix-ide
+                pkgs.vscode-extensions.rust-lang.rust-analyzer
               ];
             };
 
