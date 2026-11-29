@@ -390,23 +390,28 @@ in
             XDG_CONFIG_HOME = "$HOME/.config";
             XDG_DATA_HOME = "$HOME/.local/share";
             XDG_STATE_HOME = "$HOME/.local/state";
+            # Config for `gh`
+            GIT_AUTHOR_NAME="Bert-and-Bot";
+            GIT_COMMITTER_NAME="bot@proesmans.eu";
           };
 
           environment.systemPackages = [
             pkgs.git
+            pkgs.gh
             (pkgs.symlinkJoin {
               name = "agents-wrapped";
               paths = [
                 pkgs.latest.claude-code
                 pkgs.latest.omp
               ];
-              nativeBuildInputs = [ pkgs.makeShellWrapper ];
+              nativeBuildInputs = [ pkgs.makeShellWrapper pkgs.gh ];
               postBuild = ''
                 # WARN; '--set' fails to do the expected thing, expanding $HOME at command invocation, because
                 # it's being resolved at build time (to /homeless-shelter).
                 # The argument RUN with an export will do exactly what we expect, at runtime.
                 wrapProgram $out/bin/claude \
                   --run 'export CLAUDE_CONFIG_DIR="$XDG_CONFIG_HOME/claude"' \
+                  --run 'GH_TOKEN="$(gh auth token --user $GIT_AUTHOR_NAME)"' \
                   --set-default CLAUDE_CODE_DISABLE_AUTO_MEMORY 1 \
                   --set-default CLAUDE_CODE_ENABLE_TASKS 0
 
@@ -414,6 +419,7 @@ in
                 # WARN; PI_CONFIG_DIR is used in path construction _relative_ to the home directory!
                 # default: '.omp' => stored underneath XDG_CONFIG_HOME: '.config/omp'
                 wrapProgram $out/bin/omp \
+                  --run 'GH_TOKEN="$(gh auth token --user $GIT_AUTHOR_NAME)"' \
                   --set-default PI_CONFIG_DIR '.config/omp'
               '';
             })
