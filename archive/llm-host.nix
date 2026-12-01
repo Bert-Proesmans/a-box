@@ -391,8 +391,10 @@ in
             XDG_DATA_HOME = "$HOME/.local/share";
             XDG_STATE_HOME = "$HOME/.local/state";
             # Config for `gh`
-            GIT_AUTHOR_NAME="Bert-and-Bot";
-            GIT_COMMITTER_NAME="bot@proesmans.eu";
+            GIT_AUTHOR_NAME = "Bert-and-Bot";
+            GIT_AUTHOR_EMAIL = "bot@proesmans.eu";
+            GIT_COMMITTER_NAME = "Bert-and-Bot";
+            GIT_COMMITTER_EMAIL = "bot@proesmans.eu";
           };
 
           environment.systemPackages = [
