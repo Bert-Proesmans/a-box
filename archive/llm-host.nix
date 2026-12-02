@@ -517,8 +517,8 @@ in
 
           services.code-server = {
             # WARN; Assumes service runs in isolated network
-            # ERROR; package code-server is NOT cached by Hydra! (2026-10)
-            enable = false;
+            # NOTE; nixpkgs' code-server is NOT cached by Hydra (2026-10), use the upstream release binary.
+            enable = true;
             host = "0.0.0.0";
             port = 4444; # Default
             auth = "none"; # "password" or "none"
@@ -527,7 +527,7 @@ in
             extraGroups = [ config.users.groups.coders.name ];
 
             package = pkgs.vscode-with-extensions.override {
-              vscode = pkgs.code-server;
+              vscode = pkgs.callPackage ./code-server-bin.nix { };
               vscodeExtensions = [
                 pkgs.vscode-extensions.jnoortheen.nix-ide
                 pkgs.vscode-extensions.rust-lang.rust-analyzer
@@ -536,30 +536,6 @@ in
             };
 
             # Extra packages to make available inside code-server terminal/environment
-            # nushell; the extension's language server runs as `nu --lsp`.
-            extraPackages = [ pkgs.nushell ];
-          };
-
-          services.openvscode-server = {
-            # WARN: Assumes service runs in an isolated network
-            enable = true;
-            host = "0.0.0.0";
-            port = 4444;
-            # Disables token auth (equivalent to code-server's auth = "none")
-            withoutConnectionToken = true;
-            telemetryLevel = "crash";
-            extraGroups = [ config.users.groups.coders.name ];
-
-            package = pkgs.vscode-with-extensions.override {
-              vscode = pkgs.openvscode-server;
-              vscodeExtensions = [
-                pkgs.vscode-extensions.jnoortheen.nix-ide
-                pkgs.vscode-extensions.rust-lang.rust-analyzer
-                pkgs.vscode-extensions.thenuprojectcontributors.vscode-nushell-lang
-              ];
-            };
-
-            # Extra packages to make available inside openvscode-server terminal/environment
             # nushell; the extension's language server runs as `nu --lsp`.
             extraPackages = [ pkgs.nushell ];
           };
