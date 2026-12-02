@@ -530,11 +530,13 @@ in
               vscodeExtensions = [
                 pkgs.vscode-extensions.jnoortheen.nix-ide
                 pkgs.vscode-extensions.rust-lang.rust-analyzer
+                pkgs.vscode-extensions.thenuprojectcontributors.vscode-nushell-lang
               ];
             };
 
             # Extra packages to make available inside code-server terminal/environment
-            extraPackages = [ ];
+            # nushell; the extension's language server runs as `nu --lsp`.
+            extraPackages = [ pkgs.nushell ];
           };
 
           services.openvscode-server = {
@@ -552,11 +554,13 @@ in
               vscodeExtensions = [
                 pkgs.vscode-extensions.jnoortheen.nix-ide
                 pkgs.vscode-extensions.rust-lang.rust-analyzer
+                pkgs.vscode-extensions.thenuprojectcontributors.vscode-nushell-lang
               ];
             };
 
             # Extra packages to make available inside openvscode-server terminal/environment
-            extraPackages = [ ];
+            # nushell; the extension's language server runs as `nu --lsp`.
+            extraPackages = [ pkgs.nushell ];
           };
 
           # WARN; Sharing code/repositories between users is not that straightforward!
