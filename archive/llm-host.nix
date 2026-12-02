@@ -285,6 +285,7 @@ in
               users.bert-proesmans = {
                 directories = [
                   # { directory = ".ssh"; mode = "0700"; }
+                  # NOTE; Holds the github token.
                   ".config"
                   ".local"
                 ];
